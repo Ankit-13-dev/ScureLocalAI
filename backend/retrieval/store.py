@@ -94,6 +94,7 @@ class ChromaStore:
             chunks.append(
                 {
                     "text": text,
+                    "block_idx": metadata.get("block_idx"),
                     "filename": metadata.get("filename", ""),
                     "doc_id": metadata.get("doc_id", ""),
                     "page": metadata.get("page"),
@@ -104,6 +105,33 @@ class ChromaStore:
                     "section_path": metadata.get("section_path"),
                     "element": metadata.get("element"),       # "figure" for image-description chunks
                     "figure_id": metadata.get("figure_id"),
+                }
+            )
+        return chunks
+
+    def get_chunks(self, wanted: list[tuple[str, int]]) -> list[dict[str, Any]]:
+        """Fetch specific text chunks by (doc_id, chunk_index); missing ones are skipped."""
+        if not wanted:
+            return []
+        result = self.collection.get(ids=[f"{doc}:{index}" for doc, index in wanted], include=["documents", "metadatas"])
+        chunks: list[dict[str, Any]] = []
+        for text, metadata in zip(result.get("documents") or [], result.get("metadatas") or []):
+            metadata = metadata or {}
+            if metadata.get("element") == "figure":
+                continue
+            chunks.append(
+                {
+                    "text": text,
+                    "filename": metadata.get("filename", ""),
+                    "doc_id": metadata.get("doc_id", ""),
+                    "page": metadata.get("page"),
+                    "chunk_index": metadata.get("chunk_index"),
+                    "distance": None,
+                    "section_id": metadata.get("section_id"),
+                    "section_title": metadata.get("section_title"),
+                    "section_path": metadata.get("section_path"),
+                    "element": None,
+                    "figure_id": None,
                 }
             )
         return chunks
@@ -234,6 +262,20 @@ class ChromaStore:
         if not documents:
             return None
         return self._figure_record(documents[0], (result.get("metadatas") or [{}])[0], None)
+
+    def get_figure_embeddings(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], list[float]]:
+        """Stored embeddings of pictures, by (doc_id, figure_id); unknown ones are skipped."""
+        if not keys:
+            return {}
+        result = self.figure_collection.get(ids=[f"{doc}:{fig}" for doc, fig in keys], include=["embeddings"])
+        embeddings = result.get("embeddings")
+        found: dict[tuple[str, str], list[float]] = {}
+        if embeddings is None:
+            return found
+        for figure_key, vector in zip(result.get("ids") or [], embeddings):
+            doc, _sep, fig = str(figure_key).partition(":")
+            found[(doc, fig)] = [float(x) for x in vector]
+        return found
 
     def delete_figures(self, doc_id: str) -> None:
         self.figure_collection.delete(where={"doc_id": doc_id})

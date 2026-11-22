@@ -128,3 +128,40 @@ def test_structure_json_is_serialisable(tmp_path: Path) -> None:
     payload = extract_structure(make_book(tmp_path / "book.pdf")).to_dict()
     assert payload["section_count"] == 5
     json.dumps(payload)
+
+
+def test_wrapped_centered_title_is_one_heading_and_parts_are_siblings(tmp_path: Path) -> None:
+    from tests.pdf_builders import make_story_headings
+
+    st = extract_structure(make_story_headings(tmp_path / "story.pdf"))
+
+    assert st.title == "Snow White and the Seven Dwarfs"          # three tightly spaced, centered lines -> one title
+    assert titles(st) == [("Part One", 1), ("Part Two", 1)]        # same style -> siblings, not nested
+    assert not any("different" in s.title for s in st.sections)   # a bold word at the end of a sentence
+
+
+def test_left_page_illustration_belongs_to_the_title_on_the_right_page(tmp_path: Path) -> None:
+    """Regression: the Snow White picture was filed under 'Little Red Riding Hood' (it comes before its title)."""
+    from backend.ingestion.Visualizing import detect_figures, load_vision_config
+    from tests.pdf_builders import make_picture_book_spreads
+
+    pdf = make_picture_book_spreads(tmp_path / "book.pdf")
+    st = extract_structure(pdf)
+    figures = [f for page in detect_figures(pdf, load_vision_config()).pages for f in page.figures]
+    records = [{"figure_id": f.figure_id, "page": f.page, "bbox": f.bbox} for f in figures]
+    annotate_figures(st, records)
+
+    assert [r["section_title"] for r in records] == ["Little Red Riding Hood", "Snow White and the Seven Dwarfs"]
+
+
+def test_a_small_figure_before_a_heading_in_the_next_column_stays_where_it_is(tmp_path: Path) -> None:
+    from backend.ingestion.Visualizing import detect_figures, load_vision_config
+    from tests.pdf_builders import make_two_column_figure_before_heading
+
+    pdf = make_two_column_figure_before_heading(tmp_path / "paper.pdf")
+    st = extract_structure(pdf)
+    (fig,) = [f for page in detect_figures(pdf, load_vision_config()).pages for f in page.figures]
+    records = [{"figure_id": fig.figure_id, "page": fig.page, "bbox": fig.bbox}]
+    annotate_figures(st, records)
+
+    assert records[0]["section_title"] == "I. FIRST SECTION"

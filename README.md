@@ -215,6 +215,20 @@ Settings are under `figures:` in `config.yaml` (`describe_mode: all | uncaptione
 
 Pages with no text layer (scans, phone photos saved as PDF) are read with Tesseract, offline, and indexed like normal text (marked `[Scanned page - OCR]`). This needs the Tesseract program (see [docs/setup.md](docs/setup.md)); without it, scanned pages stay empty as before. Settings: `ocr:` in `config.yaml`.
 
+### Conversation Memory And Follow-Up Questions
+
+The assistant remembers the current conversation (the last 6 turns, and which pictures it showed). Follow-ups work: after asking "who is Little Red Riding Hood's mother?", the question "what is she wearing?" is understood as being about the mother, the search uses the completed question, and her picture is shown. A short model call rewrites follow-up questions into complete ones (only when a question looks like a follow-up; if it fails, the previous question is used instead). **New chat** (top of the chat) forgets the conversation.
+
+### Relationships Between Text And Pictures
+
+- **Chunks keep sentences whole** (`retrieval.chunking: sentence`) and each chunk is embedded together with its document, section and page, so "her mother said..." is found in the right story.
+- **Re-ranking:** the vector search fetches a pool of candidates, which are re-ranked by meaning plus shared words, and the chunk before and after the best hits is added for context.
+- **Pictures are linked to their surrounding text:** each picture stores the paragraph next to it and, if the vision model is on, a description that is told what that paragraph says (so it can name who is shown). A question such as "what is her mother wearing?" returns the picture that sits beside the matching text and shares its rare words ("mother"). This works even when the vision model labels the person wrongly.
+- **A picture must belong to the right story:** each picture is filed under the section it belongs to (a tall illustration on the left page of a spread belongs to the title on the facing page), and only pictures from the same story as the text that answered the question are shown. A question that names a story ("what is Snow White wearing?") only gets that story's pictures.
+- **Pictures are checked against the answer:** after the answer is written, each candidate picture is compared with the question and answer (by meaning and by rare shared words); pictures that match clearly worse than the best one are dropped, and no picture is shown when the assistant found nothing.
+- **"Show me Little Red Riding Hood"** works without the word "image": if the named thing appears in your pictures' text, it is treated as a picture request ("show me how X works" stays a normal question).
+- **Rebuild** (button above the document list) re-reads all stored documents with the current settings. Use it after changing chunking, OCR or image settings; older uploads keep their old index until you do.
+
 ### Simple Mode
 
 The **Simple** button next to Send switches answers to a plain-language tutor style: short bullet points, everyday words, an analogy, and a quick self-check question. Answers still come only from your documents. Click it again to return to normal precise answers.
@@ -229,7 +243,8 @@ The **Simple** button next to Send switches answers to a plain-language tutor st
 | `GET` | `/api/documents` | List indexed documents |
 | `DELETE` | `/api/documents/{id}` | Delete a document, its chunks and its cropped images |
 | `POST` | `/api/documents/rescan-images` | Index pictures of PDFs uploaded earlier |
-| `POST` | `/api/query` | Ask a question; response includes `answer`, `sources` and `images` |
+| `POST` | `/api/documents/reindex` | Re-read all stored documents with the current settings |
+| `POST` | `/api/query` | Ask a question (`question`, optional `mode`, `history`); response includes `answer`, `sources` and `images` |
 | `GET` | `/api/figures` | List indexed pictures |
 | `GET` | `/api/figures/{doc_id}/{figure_id}/image` | The cropped PNG of one picture |
 
@@ -267,12 +282,19 @@ retrieval:
   chunk_size: 600
   chunk_overlap: 100
   top_k: 8
+  chunking: sentence          # sentence | window
+  context_headers: true
+  candidate_pool: 24
+  expand_neighbors: 3
+  history_turns: 6
 
 figures:
   enabled: true
   describe_mode: "all"        # off | uncaptioned | all
   describe_prompt: detailed   # detailed | brief
   max_images: 3
+  story_filter: true          # pictures must come from the same story/section as the answering text
+  verify_with_answer: true    # drop pictures that match the generated answer clearly worse than the best one
 
 ocr:
   enabled: true               # needs the Tesseract program; skipped if missing
@@ -339,6 +361,8 @@ ScureLocalAI/
 - This is an early alpha, not a production-grade document management system.
 - OCR for scanned PDFs needs the Tesseract program and works best on clean, straight scans; skewed or low-quality phone photos, handwriting, tables and equations read poorly. Pictures on scanned pages are located by pixel analysis, which is less precise than for digital PDFs.
 - Image retrieval depends on captions, nearby text and vision-model descriptions; uncaptioned pictures can be missed if `figures.describe_mode` is `off` or the vision model is not installed. Match thresholds in `config.yaml` may need tuning for your documents.
+- Linking pictures to text depends on layout (the picture's neighbouring paragraph) and on the quality of the local vision model; a 3B vision model can mislabel people or miss details. Section detection is heuristic and can be wrong on unusual layouts.
+- The conversation is kept in the browser page only; reloading the page starts a new conversation.
 - Parser quality varies by file type and document layout.
 - Very large documents may take time to parse, embed, and store.
 - Model quality depends on the selected Ollama model and local hardware.

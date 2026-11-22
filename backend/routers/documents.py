@@ -103,6 +103,36 @@ async def rescan_images(
     return {"documents": scanned, "images": sum(int(item["images"]) for item in scanned)}
 
 
+@router.post("/reindex")
+async def reindex_documents(
+    settings: Settings = Depends(get_settings),
+    store: ChromaStore = Depends(get_store),
+) -> dict[str, object]:
+    """Re-read every stored document with the current settings (chunking, OCR, image descriptions).
+
+    Use it after changing how documents are processed so older uploads benefit too.  The original
+    files are kept; each document is removed from the index and indexed again under the same id.
+    """
+    results: list[dict[str, object]] = []
+    for document in store.list_documents():
+        doc_id, filename = str(document["id"]), str(document["filename"])
+        if not _SAFE_ID.match(doc_id):
+            continue
+        path = settings.storage.documents_dir / f"{doc_id}_{filename}"
+        if not path.is_file():
+            results.append({"filename": filename, "chunks": 0, "images": 0, "error": "original file not found"})
+            continue
+        try:
+            store.delete_document(doc_id)
+            shutil.rmtree(settings.figures_root / doc_id, ignore_errors=True)
+            chunks = await ingest_document(path, doc_id, filename, settings=settings, store=store)
+            results.append({"filename": filename, "chunks": chunks, "images": store.figure_counts().get(doc_id, 0)})
+        except Exception as exc:  # noqa: BLE001 - keep going with the other documents
+            logger.exception("Re-indexing failed for %s", filename)
+            results.append({"filename": filename, "chunks": 0, "images": 0, "error": str(exc)})
+    return {"documents": results, "chunks": sum(int(r["chunks"]) for r in results), "images": sum(int(r["images"]) for r in results)}
+
+
 @router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(
     doc_id: str,

@@ -31,6 +31,11 @@ class RetrievalSettings:
     chunk_size: int
     chunk_overlap: int
     top_k: int
+    chunking: str = "window"          # window (fixed character windows) | sentence (never cuts a sentence in half); config.yaml selects sentence
+    context_headers: bool = True      # embed each chunk together with its document / section / page
+    candidate_pool: int = 24          # candidates fetched from the vector index before re-ranking down to top_k
+    expand_neighbors: int = 3         # also read the chunk before and after each of the N best hits
+    history_turns: int = 6            # earlier chat turns the assistant can see
 
 
 @dataclass(frozen=True)
@@ -56,12 +61,15 @@ class FigureSettings:
     vlm_model: str = "qwen2.5vl:3b"       # any Ollama vision model
     vlm_base_url: str = ""                # empty -> reuse llm.base_url
     vlm_timeout_s: float = 240.0
-    max_images: int = 3                   # images returned per answer
+    max_images: int = 1                   # images returned per answer
     semantic_max_distance: float = 0.40   # no shared keywords: accept a match only this close (cosine distance)
     min_keyword_overlap: float = 0.34     # share of the question's keywords found in the figure text
     describe_prompt: str = "detailed"     # detailed (people, colours, text, labels) | brief (2-3 sentences)
     vlm_max_px: int = 768                 # longest side sent to the vision model (smaller = faster)
     index_descriptions: bool = True       # also store descriptions as searchable text so ordinary questions find them
+    story_filter: bool = True             # a picture must belong to the same story/section as the text that answered
+    verify_with_answer: bool = True       # re-check the chosen pictures against the generated answer
+    answer_margin: float = 0.85           # keep a picture only if it matches the answer at least this well vs the best
 
 
 @dataclass(frozen=True)
@@ -144,6 +152,11 @@ def get_settings() -> Settings:
             chunk_size=int(retrieval.get("chunk_size", 512)),
             chunk_overlap=int(retrieval.get("chunk_overlap", 64)),
             top_k=int(retrieval.get("top_k", 5)),
+            chunking=str(retrieval.get("chunking", "sentence")).lower(),
+            context_headers=bool(retrieval.get("context_headers", True)),
+            candidate_pool=int(retrieval.get("candidate_pool", 24)),
+            expand_neighbors=int(retrieval.get("expand_neighbors", 3)),
+            history_turns=int(retrieval.get("history_turns", 6)),
         ),
         storage=StorageSettings(
             documents_dir=_project_path(str(storage.get("documents_dir", "data/documents"))),
@@ -167,6 +180,9 @@ def get_settings() -> Settings:
             describe_prompt=str(figures.get("describe_prompt", figure_defaults.describe_prompt)).lower(),
             vlm_max_px=int(figures.get("vlm_max_px", figure_defaults.vlm_max_px)),
             index_descriptions=bool(figures.get("index_descriptions", figure_defaults.index_descriptions)),
+            story_filter=bool(figures.get("story_filter", figure_defaults.story_filter)),
+            verify_with_answer=bool(figures.get("verify_with_answer", figure_defaults.verify_with_answer)),
+            answer_margin=float(figures.get("answer_margin", figure_defaults.answer_margin)),
         ),
         structure=StructureSettings(
             enabled=bool(structure.get("enabled", structure_defaults.enabled)),

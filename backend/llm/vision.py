@@ -36,8 +36,10 @@ BRIEF_PROMPT = (
 # answered from the description alone.
 DETAILED_PROMPT = (
     "Describe this image in complete detail using these exact labeled sections:\n\n"
-    "PEOPLE: For every person visible, state their role if identifiable (teacher/student/etc), "
-    "gender, approximate age, EXACT clothing colours and type for each garment separately "
+    "PEOPLE: For every person or character visible, say who they are ONLY if the document text given "
+    "above (if any) or the picture itself makes it clear (for example mother, grandmother, wolf, queen, "
+    "prince, woodcutter); otherwise write 'unknown' - never guess a job such as teacher or student. "
+    "State gender, approximate age, EXACT clothing colours and type for each garment separately "
     "(e.g. 'wearing a GREEN top, BLUE jeans, and WHITE shoes'). "
     "State the EXACT COUNT of people visible. Write 'none' if there are no people.\n\n"
     "OBJECTS: Name every object, its colour, size, and position.\n\n"
@@ -72,6 +74,19 @@ class VisionDescriber:
             return False
         return self.mode == "all" or not (caption or "").strip()
 
+    @staticmethod
+    def _prompt(base: str, context: str | None) -> str:
+        """Prefix the picture's surrounding document text so the model can name who/what is shown."""
+        context = " ".join((context or "").split())[:700]
+        if not context:
+            return base
+        return (
+            "This picture appears in a document right next to the following text:\n"
+            f'"{context}"\n'
+            "Use that text only to work out who or what the picture shows (for example which person is "
+            "'her mother'); describe only what is actually visible.\n\n" + base
+        )
+
     def _prepare(self, image_png: bytes) -> bytes:
         """Shrink big crops so the vision model runs faster (detail beyond ~768 px rarely helps)."""
         try:
@@ -88,7 +103,7 @@ class VisionDescriber:
         except Exception:  # noqa: BLE001 - fall back to the original bytes
             return image_png
 
-    async def describe(self, image_png: bytes) -> str | None:
+    async def describe(self, image_png: bytes, context: str | None = None) -> str | None:
         if not self.active:
             return None
         image_png = self._prepare(image_png)
@@ -98,7 +113,7 @@ class VisionDescriber:
             "messages": [
                 {
                     "role": "user",
-                    "content": DETAILED_PROMPT if self.detailed else BRIEF_PROMPT,
+                    "content": self._prompt(DETAILED_PROMPT if self.detailed else BRIEF_PROMPT, context),
                     "images": [base64.b64encode(image_png).decode("ascii")],
                 }
             ],
@@ -121,5 +136,19 @@ class VisionDescriber:
             return None
 
         text = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL | re.IGNORECASE)
-        text = " ".join(text.split())
+        text = clean_description(text)
         return text[: 3000 if self.detailed else 700] or None
+
+
+def clean_description(text: str) -> str:
+    """Turn the model's markdown (### headings, **bold**, bullet dashes) into compact plain text.
+
+    Markdown symbols only add noise to the embedded / displayed description.
+    """
+    text = re.sub(r"[#*_`]+", "", text)
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*(?:[-\u2022]+|\d+[.)])\s*", "", line).strip()
+        if line:
+            lines.append(line)
+    return re.sub(r"\s+", " ", " ".join(lines)).strip()

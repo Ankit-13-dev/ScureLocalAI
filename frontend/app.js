@@ -4,11 +4,18 @@ const dropZone = document.querySelector("#drop-zone");
 const uploadStatus = document.querySelector("#upload-status");
 const refreshButton = document.querySelector("#refresh-documents");
 const scanButton = document.querySelector("#scan-images");
+const reindexButton = document.querySelector("#reindex-documents");
 const simpleModeButton = document.querySelector("#simple-mode-btn");
+const newChatButton = document.querySelector("#new-chat-btn");
 
 // "normal" = precise research-assistant answers, "simple" = plain-language tutor answers.
 // Sent with every question so the backend picks the matching system prompt.
 let currentMode = "normal";
+
+// Conversation memory: the last turns (and the ids of pictures shown) are sent with every question,
+// so follow-ups such as "what is she wearing?" or "show me her" know who "she" is.
+let chatHistory = [];
+const MAX_HISTORY_MESSAGES = 12; // 6 turns
 const messages = document.querySelector("#messages");
 const chatForm = document.querySelector("#chat-form");
 const questionInput = document.querySelector("#question-input");
@@ -177,7 +184,11 @@ async function sendQuery(question) {
     const response = await fetch("/api/query", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, mode: currentMode }),
+      body: JSON.stringify({
+        question,
+        mode: currentMode,
+        history: chatHistory.slice(-MAX_HISTORY_MESSAGES),
+      }),
     });
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
@@ -186,6 +197,11 @@ async function sendQuery(question) {
     const result = await response.json();
     pending.remove();
     appendMessage("assistant", result.answer, result.sources || [], result.images || []);
+    chatHistory.push(
+      { role: "user", content: question, images: [] },
+      { role: "assistant", content: result.answer, images: (result.images || []).map((image) => image.id) },
+    );
+    chatHistory = chatHistory.slice(-MAX_HISTORY_MESSAGES);
   } finally {
     sendButton.disabled = false;
     questionInput.focus();
@@ -229,12 +245,48 @@ refreshButton.addEventListener("click", async () => {
   }
 });
 
+const welcomeMarkup = messages.innerHTML;
+newChatButton.addEventListener("click", () => {
+  chatHistory = [];
+  messages.innerHTML = welcomeMarkup;
+  questionInput.focus();
+});
+
 simpleModeButton.addEventListener("click", () => {
   const simple = currentMode === "normal";
   currentMode = simple ? "simple" : "normal";
   simpleModeButton.textContent = simple ? "Simple: ON" : "Simple";
   simpleModeButton.classList.toggle("active", simple);
   simpleModeButton.setAttribute("aria-pressed", String(simple));
+});
+
+reindexButton.addEventListener("click", async () => {
+  if (!window.confirm("Re-read all documents with the current settings? This can take several minutes.")) {
+    return;
+  }
+  reindexButton.disabled = true;
+  scanButton.disabled = true;
+  setStatus("Rebuilding the index...", "busy");
+  try {
+    const response = await fetch("/api/documents/reindex", { method: "POST" });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.detail || `Rebuild failed: ${response.status}`);
+    }
+    const result = await response.json();
+    await loadDocuments();
+    const failed = result.documents.filter((item) => item.error).length;
+    setStatus(
+      `Rebuilt ${result.documents.length - failed} document(s): ${result.chunks} chunks, ${result.images} images.` +
+        (failed ? ` ${failed} failed.` : ""),
+      failed ? "error" : "success",
+    );
+  } catch (error) {
+    setStatus(error.message, "error");
+  } finally {
+    reindexButton.disabled = false;
+    scanButton.disabled = false;
+  }
 });
 
 scanButton.addEventListener("click", async () => {

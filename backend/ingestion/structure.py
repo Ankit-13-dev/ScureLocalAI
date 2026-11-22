@@ -43,10 +43,9 @@ import bisect
 import json
 import logging
 import re
-import sys
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -186,6 +185,18 @@ class DocumentStructure:
             # end of the previous page
             first_here = blocks[0].idx if blocks else len(self.blocks)
             anchor = first_here - 1
+
+        # Picture books and chapter openers: a tall illustration on the LEFT page of a spread comes
+        # right before the title on the RIGHT page.  It introduces that title, so it belongs to the
+        # section that heading starts - not to the story that just ended.
+        following = self.blocks[anchor + 1] if 0 <= anchor + 1 < len(self.blocks) else None
+        if following is not None and following.is_heading and following.page == page:
+            section = self.section_at(following.idx)
+            page_height = self.page_sizes.get(page, (612.0, 792.0))[1]
+            tall = (bbox[3] - bbox[1]) >= 0.6 * page_height
+            left_of_heading = bbox[2] <= following.bbox[0] + 20
+            if section.block_idx == following.idx and tall and left_of_heading:
+                return section, following.idx
         return self.section_at(anchor), anchor
 
     def locate_text(self, page: int, text: str) -> Optional[Block]:
@@ -492,7 +503,7 @@ def _merge_adjacent_headings(pieces: list) -> list:
             gap = bbox[1] - pb[3]
             overlap = min(bbox[2], pb[2]) - max(bbox[0], pb[0])
             if (
-                -2 <= gap <= 0.9 * max(size, psize)
+                -0.6 * max(size, psize) <= gap <= 1.3 * max(size, psize)
                 and overlap > 0
                 and abs(size - psize) < 0.6
                 and _numbering(text)[0] is None
@@ -515,6 +526,8 @@ def _plausible_heading_text(text: str) -> bool:
     letters = sum(c.isalpha() for c in text)
     if letters < 3 or letters < 0.5 * len(text.replace(" ", "")):
         return False
+    if text.rstrip().endswith("!") or text[:1].islower():
+        return False  # "different!" / "and the ..." fragments of a sentence
     return not any(ch in text for ch in "→←⇒=<>∑∫√≈≤≥|{}")
 
 
@@ -559,7 +572,6 @@ def extract_structure(pdf_path: Any, options: Optional[StructureOptions] = None)
         repeated = _repeated_margin_texts(per_page, st.page_sizes, opts) if len(per_page) >= 3 else set()
 
         # blocks per page (+ heading flags), then reading order
-        raw_headings: list = []   # (global idx, text, size, bold, italic?, numbering)
         for page_no in sorted(per_page):
             height = st.page_sizes[page_no][1]
             lines = [l for l in per_page[page_no] if not _is_margin_noise(l, height, repeated, opts)]
@@ -650,7 +662,7 @@ def _sections_from_typography(st: DocumentStructure, opts: StructureOptions) -> 
     use_numbers = numbered_share >= 0.3 and n_numbered > 0
 
     sections = [_root(st)]
-    stack: list = [sections[0]]
+    stack: list = [(0, sections[0])]   # (raw level, section)
     for b, (kind, depth) in zip(heads, depths):
         style_rank = rank[(round(b.size, 1), b.bold)]
         if use_numbers:
@@ -659,17 +671,17 @@ def _sections_from_typography(st: DocumentStructure, opts: StructureOptions) -> 
             level = depth if kind in ("decimal", "roman", "alpha") else 1
         else:
             level = style_rank
-        level = max(1, min(level, opts.max_levels))
-        while stack and stack[-1].level >= level:
+        raw = max(1, min(level, opts.max_levels))
+        while len(stack) > 1 and stack[-1][0] >= raw:
             stack.pop()
-        parent = stack[-1] if stack else sections[0]
-        level = min(level, parent.level + 1)  # no skipped levels
+        parent = stack[-1][1]
+        level = parent.level + 1  # no skipped levels
         sec = Section(
             id=f"s{len(sections):03d}", title=b.text, level=level, parent_id=parent.id if parent.level > 0 else None,
             path=parent.path + (b.text,), page=b.page, block_idx=b.idx, source="typography",
         )
         sections.append(sec)
-        stack.append(sec)
+        stack.append((raw, sec))
     st.sections = sections
     st.method = "typography"
 
@@ -700,19 +712,19 @@ def _sections_from_outline(st: DocumentStructure, toc: list, opts: StructureOpti
     located.sort(key=lambda t: t[0])  # reading order, not bookmark order
 
     sections = [_root(st)]
-    stack: list = [sections[0]]
+    stack: list = [(0, sections[0])]
     for idx, level, title, page in located:
-        level = max(1, min(level, opts.max_levels))
-        while stack and stack[-1].level >= level:
+        raw = max(1, min(level, opts.max_levels))
+        while len(stack) > 1 and stack[-1][0] >= raw:
             stack.pop()
-        parent = stack[-1] if stack else sections[0]
-        level = min(level, parent.level + 1)
+        parent = stack[-1][1]
+        level = parent.level + 1
         sec = Section(
             id=f"s{len(sections):03d}", title=title, level=level, parent_id=parent.id if parent.level > 0 else None,
             path=parent.path + (title,), page=page, block_idx=idx, source="outline",
         )
         sections.append(sec)
-        stack.append(sec)
+        stack.append((raw, sec))
     st.sections = sections
     st.method = "outline"
     return True

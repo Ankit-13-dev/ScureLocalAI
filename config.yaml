@@ -12,6 +12,11 @@ retrieval:
   chunk_size: 600                   # characters per chunk (larger = more context per hit)
   chunk_overlap: 100                # overlap between adjacent chunks (fewer details lost at boundaries)
   top_k: 8                          # chunks retrieved per query (specific details such as colours or counts are less likely to be missed)
+  chunking: sentence                # sentence = never cut a sentence in half | window = fixed character windows
+  context_headers: true             # embed each chunk together with its document / section / page (helps "her mother" style questions)
+  candidate_pool: 24                # candidates fetched from the index, then re-ranked (meaning + shared words) down to top_k
+  expand_neighbors: 3               # also read the chunk before and after each of the N best hits
+  history_turns: 6                  # earlier chat turns the assistant can see (follow-up questions, "her", "it", "this picture")
 
 storage:
   documents_dir: data/documents
@@ -39,7 +44,10 @@ figures:                            # images in chat: "show me the workflow diag
   describe_prompt: detailed         # detailed (people, clothing colours, counts, text, diagram labels) | brief
   vlm_max_px: 768                   # longest side sent to the vision model (smaller = faster)
   index_descriptions: true          # descriptions are also searchable as text, so normal questions can use them
-  max_images: 3                     # images returned per answer
+  story_filter: true                # a picture must belong to the same story/section as the text that answered the question
+  verify_with_answer: true          # re-check the chosen pictures against the generated answer and drop poor matches
+  answer_margin: 0.85               # keep a picture only if it matches the answer at least this well compared with the best one
+  max_images: 1                     # images returned per answer
   min_keyword_overlap: 0.34         # a figure matches if this share of the question's keywords is in its text
   semantic_max_distance: 0.40       # ...or if its meaning is this close to the question (0 = identical)
 

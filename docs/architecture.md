@@ -83,6 +83,8 @@ These do not change chat behaviour yet.
 6. Backend enforces source citation if the model omits it.
 7. API returns `{answer, sources, images}`.
 
+**Conversation and retrieval.** The page sends the last turns (`history`, with the ids of pictures shown). `backend/llm/rewrite.py` turns a follow-up into a standalone question (one short model call, only when the question looks like a follow-up; rule-based fallback). Retrieval then: vector search for a candidate pool -> `retrieval/rerank.py` (0.65 meaning + 0.35 shared words) -> neighbouring chunks of the best hits. `retrieval/figure_links.py` links pictures to the retrieved text: same page/section and close in reading order, and the picture's own text (description + paragraph beside it) must contain one of the question's rare words. Before a picture is shown, `retrieval/figure_rank.py` keeps only pictures from the same story (top-level section) as the answering text - or the story the question names - and, once the answer exists, compares each candidate with "question + answer" (picture embedding similarity and rare shared words), dropping clear mismatches. Pictures are filed under sections in `ingestion/structure.py`; a tall illustration on the left page of a spread is assigned to the title on the facing page. Pictures shown in the previous turn are remembered for "this picture" / "she" follow-ups. The model also receives the earlier turns and a short guide on reading `[Image on page ...]` excerpts.
+
 **Simple mode.** The request may carry `mode: "simple"`; the backend then uses a plain-language tutor system prompt instead of the research-assistant prompt. Any other value means normal.
 
 **Image requests.** `backend/retrieval/figure_search.py` classifies the question:

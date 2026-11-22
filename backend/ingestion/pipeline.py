@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 from backend.config import Settings, get_settings
-from backend.ingestion.chunker import chunk_text
+from backend.ingestion.chunker import embedding_text, make_chunks
 from backend.ingestion.figures import ingest_figures
 from backend.ingestion.parsers import parse_docx, parse_pdf, parse_pptx, parse_text
 from backend.ingestion.structure import DocumentStructure, annotate_chunks, options_from_settings, safe_extract_structure
@@ -38,11 +38,7 @@ async def ingest_document(
         raise ValueError(f"Unsupported file type: {suffix}")
 
     pages = parser(file_path)
-    chunks = chunk_text(
-        pages,
-        chunk_size=resolved.retrieval.chunk_size,
-        overlap=resolved.retrieval.chunk_overlap,
-    )
+    chunks = make_chunks(pages, resolved.retrieval)
 
     # PDFs: learn the chapter / section layout so each chunk (and later each image) knows where
     # in the document it sits.  Optional: any failure leaves the chunks exactly as before.
@@ -56,7 +52,11 @@ async def ingest_document(
             except Exception:  # noqa: BLE001
                 logger.exception("Section annotation failed for %s; continuing without it", filename)
 
-    embeddings = await embed([chunk["text"] for chunk in chunks], resolved.embeddings)
+    # Embed each chunk together with where it sits (document / section / page); the stored text is unchanged.
+    embeddings = await embed(
+        [embedding_text(chunk, filename, resolved.retrieval.context_headers) for chunk in chunks],
+        resolved.embeddings,
+    )
     target_store = store or get_store()
     target_store.add_chunks(doc_id, filename, chunks, embeddings)
 

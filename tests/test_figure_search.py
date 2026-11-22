@@ -205,3 +205,38 @@ def test_description_pictures_respect_max_images() -> None:
     chunks = [_desc_chunk(f"p00{i}_f01", 0.1) for i in range(1, 5)]
 
     assert len(figures_from_description_chunks(chunks, _DescStore(known), FigureSettings(max_images=2))) == 2
+
+
+# ------------------------------------------- generic appearance words must not decide a match
+def test_appearance_words_are_not_search_keywords() -> None:
+    assert analyze_question("what is her mother wearing").keywords == frozenset({"mother"})
+    assert analyze_question("what colour is the queen's dress").keywords == frozenset({"queen", "dress"})
+    assert analyze_question("what is she wearing").keywords == frozenset({"wearing"})   # nothing else to go on
+
+
+def test_a_picture_sharing_only_the_word_wearing_is_not_returned() -> None:
+    store = FakeStore([
+        record("p005_f02", "Her mother is wearing a light blue blouse", 0.55),
+        record("p005_f01", "The wolf is wearing nothing; a girl wearing a red cloak", 0.50),
+    ])
+    q = "what is her mother wearing"
+
+    found = find_figures(q, analyze_question(q), [0.0], store, FigureSettings())
+
+    assert [r["figure_id"] for r in found] == ["p005_f02"]
+
+
+# ------------------------------------------- "show me <thing>" without a picture word
+def test_show_me_a_named_thing_is_a_picture_request_only_when_pictures_know_it() -> None:
+    from backend.retrieval.figure_search import treat_show_as_picture_request
+
+    store = FakeStore([record("p001_f01", "Little Red Riding Hood walking in the forest", 0.5)])
+
+    def upgraded(q):
+        return treat_show_as_picture_request(analyze_question(q), store).wants_images
+
+    assert upgraded("show me Little Red Riding Hood") is True
+    assert upgraded("let me see the forest") is True
+    assert upgraded("show me the steps") is False                # no picture mentions it
+    assert upgraded("show me how the forest grows") is False     # a question word: an ordinary question
+    assert upgraded("what is the forest") is False               # not a "show" request at all

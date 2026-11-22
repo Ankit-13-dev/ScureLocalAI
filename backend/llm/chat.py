@@ -38,13 +38,22 @@ def _pick_system_prompt(mode: str) -> str:
     return SIMPLE_SYSTEM_PROMPT if str(mode).lower() == "simple" else RAG_SYSTEM_PROMPT
 
 
+CONTEXT_GUIDE = """How to read the excerpts and the conversation:
+- Excerpts that start with "[Image on page ...]" describe a picture. The line "The text next to this picture says" is the story or text beside it: use it to work out who or what is pictured (for example, the woman next to a little girl in a story about "her mother" is the mother).
+- Resolve words such as "she", "her", "it" or "this picture" using the earlier conversation and the excerpts.
+- Combine facts from different excerpts when they clearly belong together (text on a page + the picture on that page).
+- State only what the excerpts say; if a detail is not there, say so."""
+
+
 def _format_context(context_chunks: list[dict[str, Any]]) -> str:
     excerpts: list[str] = []
     for index, chunk in enumerate(context_chunks, start=1):
         filename = chunk.get("filename", "unknown")
         page = chunk.get("page", "unknown")
+        section = str(chunk.get("section_path") or "").strip()
+        where = f", section: {section}" if section else ""
         text = chunk.get("text", "")
-        excerpts.append(f"[{index}] Source: {filename}, page {page}\n{text}")
+        excerpts.append(f"[{index}] Source: {filename}, page {page}{where}\n{text}")
     return "\n\n".join(excerpts)
 
 
@@ -78,16 +87,22 @@ async def answer_query(
     context_chunks: list[dict[str, Any]],
     settings: LlmSettings | None = None,
     mode: str = "normal",
+    history: list[dict[str, Any]] | None = None,
+    standalone: str | None = None,
 ) -> str:
     if not context_chunks:
         return NOT_FOUND_MESSAGE
 
     resolved = settings or get_settings().llm
     context = _format_context(context_chunks)
-    messages = [
-        {"role": "system", "content": f"{_pick_system_prompt(mode)}\n\nDocument excerpts:\n{context}"},
-        {"role": "user", "content": question},
-    ]
+    system = f"{_pick_system_prompt(mode)}\n\n{CONTEXT_GUIDE}\n\nDocument excerpts:\n{context}"
+    if standalone and standalone.strip() != question.strip():
+        system += f"\n\nThe user's latest question, made self-contained: {standalone.strip()}"
+    messages: list[dict[str, str]] = [{"role": "system", "content": system}]
+    for earlier in history or []:  # earlier turns of this chat, so follow-ups make sense
+        if earlier.get("role") in ("user", "assistant") and earlier.get("content"):
+            messages.append({"role": earlier["role"], "content": str(earlier["content"])[:1500]})
+    messages.append({"role": "user", "content": question})
     payload = {
         "model": resolved.model,
         "messages": messages,

@@ -62,10 +62,16 @@ def _mentions(page_texts: list[str], number: int | None, caption: str | None, li
     return " ".join(found)
 
 
-def _nearby_text(blocks: list[tuple], bbox: tuple, caption_bbox: tuple | None, limit: int = 300) -> str:
-    """Short text directly above / below the picture (titles, legends, lead-in sentences)."""
+def _nearby_text(blocks: list[tuple], bbox: tuple, caption_bbox: tuple | None, limit: int = 900) -> str:
+    """The text around a picture: the paragraph just above and just below it.
+
+    In a story or textbook this is the evidence that links a picture to the text ("...her mother
+    said...").  Many PDFs store every printed *line* as its own block, so consecutive blocks are
+    chained together (while the gap between them stays small) to rebuild the whole paragraph.
+    """
     x0, y0, x1, y1 = bbox
-    picked: list[tuple[float, str]] = []
+    above: list[tuple[float, float, str]] = []   # (distance, top, text)
+    below: list[tuple[float, float, str]] = []
     for b in blocks:
         if len(b) >= 7 and b[6] != 0:
             continue
@@ -77,12 +83,32 @@ def _nearby_text(blocks: list[tuple], bbox: tuple, caption_bbox: tuple | None, l
         overlap = min(x1, bx1) - max(x0, bx0)
         if overlap < 0.3 * min(x1 - x0, bx1 - bx0):
             continue
-        gap = min(abs(by0 - y1), abs(y0 - by1))
-        inside = by0 >= y0 and by1 <= y1
-        if gap <= 40 and not inside and len(text.split()) <= 30:  # titles / legends, not body paragraphs
-            picked.append((gap, text))
-    picked.sort(key=lambda item: item[0])
-    return " ".join(text for _gap, text in picked)[:limit]
+        if by0 >= y0 and by1 <= y1:  # inside the picture
+            continue
+        if by1 <= y0 + 2:
+            above.append((y0 - by1, by0, text, by1))  # type: ignore[arg-type]
+        elif by0 >= y1 - 2:
+            below.append((by0 - y1, by0, text, by1))  # type: ignore[arg-type]
+
+    def chain(group: list, upward: bool, word_budget: int = 110) -> str:
+        group.sort(key=lambda item: item[0])
+        if not group or group[0][0] > 60:
+            return ""
+        picked = [group[0]]
+        for item in group[1:]:
+            last = picked[-1]
+            gap = (last[1] - item[3]) if upward else (item[1] - last[3])   # space between neighbouring lines
+            if gap > 28 or sum(len(p[2].split()) for p in picked) >= word_budget:
+                break
+            picked.append(item)
+        if upward:
+            picked.reverse()
+        return " ".join(p[2] for p in picked)
+
+    text = " ".join(part for part in (chain(above, True), chain(below, False)) if part)
+    text = re.sub(r"^(?:\d{1,3}\s+){1,2}(?=\D)", "", text)       # page numbers at the start
+    text = re.sub(r"(?<=[.!?\u201d\"'])\s+\d{1,3}(?:\s+\d{1,3})?\.?\s*$", "", text)  # ...and at the end
+    return text[:limit]
 
 
 def figure_records(pdf_path: Path, result: Any, doc_id: str, require_crop: bool = False) -> list[dict[str, Any]]:
@@ -194,7 +220,8 @@ async def ingest_figures(
     for record in records:
         if describer.wants(record["caption"]):
             image = Path(record["crop_path"]).read_bytes()
-            record["description"] = await describer.describe(image) or ""
+            context = " ".join(p for p in (record.get("nearby"), record.get("mentions")) if p)
+            record["description"] = await describer.describe(image, context=context) or ""
 
     for record in records:
         record["search_text"] = build_search_text(record, filename)
@@ -228,7 +255,15 @@ async def _index_description_chunks(
         if not description:
             continue
         caption = str(record.get("caption") or "").strip()
-        text = f"[Page {record['page']} - Figure {record['figure_id']}]\n" + (f"{caption}\n" if caption else "") + description
+        nearby = str(record.get("nearby") or "").strip()
+        section = str(record.get("section_path") or "").strip()
+        where = f", {section}" if section and record.get("section_id") not in (None, "", "s000") else ""
+        text = f"[Image on page {record['page']}{where}]\n"
+        if caption:
+            text += f"Caption: {caption}\n"
+        if nearby:
+            text += f"The text next to this picture says: {nearby}\n"
+        text += f"What the picture shows: {description}"
         chunk: dict[str, Any] = {
             "text": text,
             "page": int(record["page"]),

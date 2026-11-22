@@ -33,6 +33,17 @@ REQUEST_VERB = re.compile(
     r"present|print|generate|produce|draw|look\s+at|pull\s+up)\b",
     re.IGNORECASE,
 )
+# Words that ask about how something *looks*; such a question is answered best with the picture too.
+VISUAL_ATTR = re.compile(
+    r"\b(wear|wears|wearing|wore|dressed|clothes|clothing|outfit|colou?rs?|looks?|looking|appearance|appears?|"
+    r"hair|holding|holds|carrying|carries|shown|depicted|illustrat\w*|drawn|expression|smiling|standing|sitting)\b",
+    re.IGNORECASE,
+)
+# "show me Little Red Riding Hood" / "let me see the wolf": a request to SEE something, even without a picture word.
+SHOW_REQUEST = re.compile(
+    r"^\W*(?:please\s+)?(?:(?:can|could|would)\s+(?:you|i)\s+)?(?:show|let\s+me\s+see|i\s+(?:want|'d\s+like)\s+to\s+see|display|may\s+i\s+see)\b",
+    re.IGNORECASE,
+)
 TEXT_WORDS = re.compile(
     r"\b(explain|describe|what|why|how|summari[sz]e|interpret|mean|means|meaning|tell|analy[sz]e|compare|discuss)\b",
     re.IGNORECASE,
@@ -67,6 +78,8 @@ class QueryIntent:
     mentions_visual: bool
     figure_numbers: tuple[int, ...]
     keywords: frozenset[str]
+    asks_appearance: bool = False
+    show_request: bool = False
 
 
 def _normalise(token: str) -> str:
@@ -78,6 +91,15 @@ def _normalise(token: str) -> str:
 def tokenize(text: str) -> set[str]:
     tokens = re.findall(r"[a-z0-9]+", text.lower())
     return {_normalise(t) for t in tokens if len(t) >= 3 and t not in STOPWORDS and not t.isdigit()}
+
+
+def _content_terms(question: str) -> set[str]:
+    """Question words that identify WHAT is wanted; generic appearance words (wearing, colour, look...)
+    are left out because they occur in nearly every picture description."""
+    from backend.retrieval.textutil import GENERIC_VISUAL
+
+    terms = tokenize(question)
+    return (terms - GENERIC_VISUAL) or terms
 
 
 def analyze_question(question: str) -> QueryIntent:
@@ -94,9 +116,11 @@ def analyze_question(question: str) -> QueryIntent:
     return QueryIntent(
         wants_images=bool(nouns) and (verb_before_noun or noun_first),
         wants_text=bool(TEXT_WORDS.search(question)),
-        mentions_visual=bool(nouns),
+        mentions_visual=bool(nouns) or bool(VISUAL_ATTR.search(question)),
+        asks_appearance=bool(VISUAL_ATTR.search(question)),
+        show_request=bool(SHOW_REQUEST.match(question)),
         figure_numbers=tuple(dict.fromkeys(numbers)),
-        keywords=frozenset(tokenize(question)),
+        keywords=frozenset(_content_terms(question)),
     )
 
 
@@ -123,8 +147,29 @@ def find_figures(
     semantic: list[dict[str, Any]] = []
     if embedding is not None and (intent.wants_images or intent.mentions_visual):
         semantic = store.query_figures(embedding, 10)
+    # Words that appear in nearly every picture's text ("wearing", "red", "little") must not decide a
+    # match: weigh each question word by how rare it is across ALL pictures, and require a distinctive one.
+    from backend.retrieval.textutil import GENERIC_VISUAL, keywords, rarity_weights, weighted_overlap
+
+    content_terms = set(intent.keywords) - GENERIC_VISUAL
+    weights: dict[str, float] = {}
+    distinctive: set[str] = set()
+    if semantic and content_terms:
+        try:
+            pool_texts = [r["text"] for r in store.list_figures()]
+        except Exception:  # noqa: BLE001 - fall back to the candidates themselves
+            pool_texts = [r["text"] for r in semantic]
+        weights = rarity_weights(pool_texts or [r["text"] for r in semantic])
+        known_terms = {t for t in content_terms if t in weights}
+        top_weight = max((weights[t] for t in known_terms), default=0.0)
+        distinctive = {t for t in known_terms if weights[t] >= 0.75 * top_weight}
     for record in semantic:
-        record["overlap"] = keyword_overlap(intent.keywords, record["text"])
+        if content_terms:
+            record["overlap"] = weighted_overlap(content_terms, record["text"], weights)
+            record["distinct_ok"] = bool(distinctive & keywords(record["text"]))
+        else:
+            record["overlap"] = 0.0
+            record["distinct_ok"] = False
         record["score"] = _score(record["distance"], record["overlap"])
 
     # 1. "Fig. 3" is exact: no similarity threshold needed.
@@ -159,9 +204,10 @@ def find_figures(
     def accepted(record: dict[str, Any]) -> bool:
         # Evidence of relevance: the question's own words appear in the figure's caption/text,
         # or the meaning is very close.  "Least bad" matches are never returned.
-        if record["overlap"] >= settings.min_keyword_overlap:
+        if record["distinct_ok"] and record["overlap"] >= settings.min_keyword_overlap:
             return True
-        return record["distance"] is not None and record["distance"] <= settings.semantic_max_distance
+        close = record["distance"] is not None and record["distance"] <= settings.semantic_max_distance
+        return close and (record["distinct_ok"] or not content_terms)
 
     ranked = sorted(semantic, key=lambda r: -r["score"])
     if intent.wants_images:
@@ -257,3 +303,26 @@ def figure_context_chunks(records: list[dict[str, Any]]) -> list[dict[str, Any]]
         {"text": f"[Image on this page] {r['text']}", "filename": r["filename"], "page": r["page"]}
         for r in records
     ]
+
+
+def treat_show_as_picture_request(intent: QueryIntent, store: ChromaStore) -> QueryIntent:
+    """Upgrade "show me <thing>" to a picture request when <thing> actually occurs in the pictures' text.
+
+    "show me Little Red Riding Hood" -> picture request; "show me how the filter works" or "show me the steps"
+    stay ordinary questions (a question word is present, or no picture knows the word).
+    """
+    from dataclasses import replace
+
+    from backend.retrieval.textutil import GENERIC_VISUAL, keywords
+
+    if intent.wants_images or not intent.show_request or intent.wants_text:
+        return intent
+    terms = set(intent.keywords) - GENERIC_VISUAL
+    if not terms:
+        return intent
+    known: set[str] = set()
+    for record in store.list_figures():
+        known |= terms & keywords(record["text"])
+        if known:
+            break
+    return replace(intent, wants_images=True, mentions_visual=True) if known else intent

@@ -109,3 +109,113 @@ def make_figure_book(path: Path) -> Path:
     doc.save(str(path))
     doc.close()
     return path
+
+
+def make_story_pdf(path: Path) -> Path:
+    """A picture-book page: every printed LINE is its own text block (as in many real PDFs).
+
+    The first picture sits under the paragraph about "her mother"; the second sits under the wolf.
+    """
+    jpg = cv2.imencode(".jpg", cv2.cvtColor(_synthetic_photo(), cv2.COLOR_RGB2BGR))[1].tobytes()
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((60, 60), "Little Red Riding Hood", fontsize=22, fontname="hebo")
+    y = 95.0
+    for line in (
+        "Long long ago, in a small house near the forest, there lived a little girl with her mother.",
+        "Her name was Little Red Riding Hood. One day, her mother said:",
+        "Grandma is sick. Go to her house with this basket.",
+    ):
+        page.insert_text((60, y), line, fontsize=10, fontname="helv")
+        y += 14
+    page.insert_image(pymupdf.Rect(150, y + 10, 450, y + 190), stream=jpg)
+    y += 220
+    for line in (
+        "In the forest she met a hungry Wolf.",
+        "Where are you going said the Wolf and he ran to grandmother's house.",
+    ):
+        page.insert_text((60, y), line, fontsize=10, fontname="helv")
+        y += 14
+    page.insert_image(pymupdf.Rect(150, y + 10, 450, y + 190), stream=jpg)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def make_story_headings(path: Path) -> Path:
+    """Centered, tightly spaced three-line title, sibling 'Part' headings, and a bold exclamation in the text."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    y = 60.0
+    for text, x in (("Snow White", 230), ("and", 285), ("the Seven Dwarfs", 190)):
+        page.insert_text((x, y + 32), text, fontsize=32, fontname="hebo")
+        y += 26                                    # tighter than the font size: the lines overlap
+    y = _body(page, y + 40, "the little princess and the mirror", 3)
+    y = _heading(page, y + 10, "Part One", 17)
+    y = _body(page, y, "the huntsman and the forest", 2)
+    page.insert_text((60, y + 12), "Grandma looked so", fontsize=12, fontname="helv")
+    page.insert_text((60, y + 26), "different!", fontsize=12, fontname="hebo")
+    y = _heading(page, y + 60, "Part Two", 17)
+    _body(page, y, "the little house and the dwarfs", 2)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def make_two_stories_pdf(path: Path) -> Path:
+    """Two stories, one picture each.  The Snow White text *mentions* Little Red Riding Hood, so a
+    word-matching search alone would show the princess for a question about Little Red Riding Hood."""
+    jpg = cv2.imencode(".jpg", cv2.cvtColor(_synthetic_photo(), cv2.COLOR_RGB2BGR))[1].tobytes()
+    doc = pymupdf.open()
+    for title, lines in (
+        ("Little Red Riding Hood", ("A little girl walked through the forest to her grandmother's house.", "She carried a basket of bread.")),
+        ("Snow White and the Seven Dwarfs", ("Snow White was as lovely as Little Red Riding Hood in her blue dress.", "She lived in a palace with the Queen.")),
+    ):
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((60, 60), title, fontsize=22, fontname="hebo")
+        y = 95.0
+        for line in lines:
+            page.insert_text((60, y), line, fontsize=10, fontname="helv")
+            y += 14
+        page.insert_image(pymupdf.Rect(150, y + 10, 450, y + 190), stream=jpg)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def make_picture_book_spreads(path: Path) -> Path:
+    """Landscape spreads like a printed picture book: a tall illustration on the left page, the story title
+    and text on the right page.  Story 1 = Little Red Riding Hood (girl picture), story 2 = Snow White."""
+    jpg = cv2.imencode(".jpg", cv2.cvtColor(_synthetic_photo(), cv2.COLOR_RGB2BGR))[1].tobytes()
+    doc = pymupdf.open()
+    for title, lines in (
+        ("Little Red Riding Hood", ("A little girl lived near the forest with her mother.", "She wore a red hooded cloak every day.")),
+        ("Snow White and the Seven Dwarfs", ("Once upon a time there was a little princess.", "She was called Snow White.")),
+    ):
+        page = doc.new_page(width=1224, height=792)
+        page.insert_image(pymupdf.Rect(0, 0, 600, 792), stream=jpg)               # left page: full-height picture
+        page.insert_text((700, 200), title, fontsize=26, fontname="hebo")          # right page: title, then text
+        y = 260.0
+        for line in lines:
+            page.insert_text((700, y), line, fontsize=11, fontname="helv")
+            y += 16
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def make_two_column_figure_before_heading(path: Path) -> Path:
+    """Control: a SMALL figure at the bottom of the left column, a heading at the top of the right column."""
+    jpg = cv2.imencode(".jpg", cv2.cvtColor(_synthetic_photo(), cv2.COLOR_RGB2BGR))[1].tobytes()
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    y = _heading(page, 60, "I. FIRST SECTION", 12, x=50)
+    y = _body(page, y, "the first column topic", 2, 50, 295, 120)
+    y = _body(page, y, "more first column text", 2, 50, 295, 120)
+    page.insert_image(pymupdf.Rect(60, 420, 280, 560), stream=jpg)              # bottom of the left column
+    y = _heading(page, 60, "II. SECOND SECTION", 12, x=320)
+    y = _body(page, y, "the second column topic", 2, 320, 565, 120)
+    _body(page, y, "more second column text", 2, 320, 565, 120)
+    doc.save(str(path))
+    doc.close()
+    return path

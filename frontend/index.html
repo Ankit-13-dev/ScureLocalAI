@@ -28,6 +28,7 @@
             <h2>Documents</h2>
             <span class="heading-actions">
               <button id="scan-images" type="button" title="Find pictures in documents uploaded earlier">Scan images</button>
+              <button id="reindex-documents" type="button" title="Re-read all documents with the current settings">Rebuild</button>
               <button id="refresh-documents" type="button" title="Refresh documents">Refresh</button>
             </span>
           </div>
@@ -36,6 +37,10 @@
       </aside>
 
       <section class="chat-panel" aria-label="Chat">
+        <div class="chat-toolbar">
+          <span class="chat-memory-note">The assistant remembers this conversation</span>
+          <button id="new-chat-btn" type="button" title="Forget this conversation and start a new one">New chat</button>
+        </div>
         <div id="messages" class="messages" aria-live="polite">
           <article class="message assistant">
             <div class="message-body">

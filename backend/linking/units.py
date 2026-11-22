@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from backend.config import Settings, get_settings
-from backend.ingestion.chunker import chunk_text
+from backend.ingestion.chunker import make_chunks
 from backend.ingestion.figures import figure_records
 from backend.ingestion.parsers import parse_pdf
 from backend.ingestion.structure import (
@@ -74,11 +74,7 @@ def build_units(pdf_path: Path, settings: Optional[Settings] = None) -> Document
 
     structure = extract_structure(path, options_from_settings(resolved.structure))
 
-    chunks = chunk_text(
-        parse_pdf(path),
-        chunk_size=resolved.retrieval.chunk_size,
-        overlap=resolved.retrieval.chunk_overlap,
-    )
+    chunks = make_chunks(parse_pdf(path), resolved.retrieval)
     annotate_chunks(structure, chunks)
     texts = [
         TextUnit(
